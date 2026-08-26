@@ -90,39 +90,58 @@ export function ResultsPanel({ recommendation, isGenerating, stressLevel, materi
       </div>
 
       <div className="flex-grow overflow-y-auto p-6 relative">
-        {isGenerating ? (
+        {isGenerating && activeTab !== "fatigue" ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-400 gap-4">
             <div className="w-12 h-12 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
             <p className="font-mono text-sm animate-pulse">AI Engine Processing...</p>
           </div>
-        ) : !recommendation ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-500 gap-4">
-            <AlertCircle className="w-12 h-12 opacity-50" />
-            <p className="font-mono text-sm text-center max-w-xs">
-              Configure patient parameters and run the AI Engine to generate a custom prosthetic design.
-            </p>
-          </div>
         ) : (
           <div className="h-full">
             {activeTab === "cad" && (
-              <div className="relative h-full">
-                <button
-                  onClick={handleCopy}
-                  className="absolute top-2 right-2 p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md transition-colors border border-slate-600 z-10"
-                  title="Copy Code"
-                >
-                  {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                </button>
-                <div className="bg-slate-950 rounded-lg p-4 h-full overflow-y-auto border border-slate-800 font-mono text-sm text-slate-300 whitespace-pre-wrap">
-                  {recommendation.cadCode}
+              recommendation ? (
+                <div className="relative h-full">
+                  {recommendation.source && (
+                    <div className="absolute top-2 left-2 z-10 text-[10px] font-mono uppercase tracking-wider px-2 py-1 rounded border bg-slate-900/90 text-slate-300 border-slate-700">
+                      Source: {recommendation.source}
+                    </div>
+                  )}
+                  <button
+                    onClick={handleCopy}
+                    className="absolute top-2 right-2 p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md transition-colors border border-slate-600 z-10"
+                    title="Copy Code"
+                  >
+                    {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                  <div className="bg-slate-950 rounded-lg p-4 h-full overflow-y-auto border border-slate-800 font-mono text-sm text-slate-300 whitespace-pre-wrap">
+                    {recommendation.cadCode}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-slate-500 gap-4">
+                  <AlertCircle className="w-12 h-12 opacity-50" />
+                  <p className="font-mono text-sm text-center max-w-xs">
+                    Configure patient parameters and run Generate Prosthetic to produce CAD. Fatigue analysis is available without a generated design.
+                  </p>
+                </div>
+              )
             )}
 
             {activeTab === "material" && (
-              <div className="prose prose-invert prose-slate max-w-none prose-headings:text-emerald-400 prose-a:text-indigo-400 h-full overflow-y-auto pr-4">
-                <Markdown>{recommendation.materialRecommendation}</Markdown>
-              </div>
+              recommendation ? (
+                <div className="prose prose-invert prose-slate max-w-none prose-headings:text-emerald-400 prose-a:text-indigo-400 h-full overflow-y-auto pr-4">
+                  <p className="font-mono text-xs uppercase tracking-wider text-slate-500">
+                    Source: {recommendation.source}
+                  </p>
+                  <Markdown>{recommendation.materialRecommendation}</Markdown>
+                </div>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-slate-500 gap-4">
+                  <AlertCircle className="w-12 h-12 opacity-50" />
+                  <p className="font-mono text-sm text-center max-w-xs">
+                    Generate a prosthetic to see material recommendations. Fatigue analysis uses the Default material until then.
+                  </p>
+                </div>
+              )
             )}
 
             {activeTab === "fatigue" && (
@@ -132,6 +151,9 @@ export function ResultsPanel({ recommendation, isGenerating, stressLevel, materi
                   <p className="text-sm text-slate-400">
                     Simulated material degradation over 60 seconds at current stress level ({(stressLevel * 100).toFixed(0)}%).
                     Material: <span className="text-slate-200 font-medium">{materialType}</span>
+                    {!recommendation && (
+                      <span className="text-slate-500"> (Default — generate a design to apply AI material properties)</span>
+                    )}
                   </p>
                 </div>
                 
