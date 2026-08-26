@@ -33,7 +33,14 @@ function getGeminiApiKey(): string | undefined {
   return key;
 }
 
+const GEMINI_MODELS = [
+  "gemini-3.1-pro-preview",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+] as const;
+
 let aiClient: GoogleGenAI | null | undefined;
+let selectedModel: (typeof GEMINI_MODELS)[number] | null = null;
 
 function getAiClient(): GoogleGenAI | null {
   if (aiClient !== undefined) return aiClient;
@@ -44,6 +51,18 @@ function getAiClient(): GoogleGenAI | null {
   }
   aiClient = new GoogleGenAI({ apiKey });
   return aiClient;
+}
+
+function isModelUnavailableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("not found") ||
+    lower.includes("not supported") ||
+    lower.includes("unknown model") ||
+    lower.includes("invalid model") ||
+    lower.includes("404")
+  );
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -203,55 +222,78 @@ Perform the following tasks:
 
 Return the response in JSON format with four keys: 'cadCode' (containing the Python code), 'materialRecommendation' (containing the markdown-formatted material advice), 'primaryMaterial', and 'geometryParameters'.`;
 
-  try {
-    const response = await ai.models.generateContent({
-      model: "gemini-3.1-pro-preview",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            cadCode: {
-              type: Type.STRING,
-              description: "Python/CadQuery code for the prosthetic socket.",
-            },
-            materialRecommendation: {
-              type: Type.STRING,
-              description: "Markdown formatted material recommendations.",
-            },
-            primaryMaterial: {
-              type: Type.STRING,
-              description: "The primary material category recommended.",
-              enum: [...MATERIAL_CATEGORIES],
-            },
-            geometryParameters: {
-              type: Type.OBJECT,
-              description: "Optimized dimensions for the prosthetic socket 3D mesh.",
-              properties: {
-                thickness: { type: Type.NUMBER, description: "Wall thickness in cm (e.g., 0.2 to 0.8)" },
-                height: { type: Type.NUMBER, description: "Socket height in cm (e.g., 1.2 to 2.0)" },
-                radiusTop: { type: Type.NUMBER, description: "Top radius in cm (e.g., 0.4 to 0.6)" },
-                radiusBottom: { type: Type.NUMBER, description: "Bottom radius in cm (e.g., 0.3 to 0.5)" },
-              },
-              required: ["thickness", "height", "radiusTop", "radiusBottom"],
-            },
-          },
-          required: ["cadCode", "materialRecommendation", "primaryMaterial", "geometryParameters"],
-        },
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      cadCode: {
+        type: Type.STRING,
+        description: "Python/CadQuery code for the prosthetic socket.",
       },
-    });
+      materialRecommendation: {
+        type: Type.STRING,
+        description: "Markdown formatted material recommendations.",
+      },
+      primaryMaterial: {
+        type: Type.STRING,
+        description: "The primary material category recommended.",
+        enum: [...MATERIAL_CATEGORIES],
+      },
+      geometryParameters: {
+        type: Type.OBJECT,
+        description: "Optimized dimensions for the prosthetic socket 3D mesh.",
+        properties: {
+          thickness: { type: Type.NUMBER, description: "Wall thickness in cm (e.g., 0.2 to 0.8)" },
+          height: { type: Type.NUMBER, description: "Socket height in cm (e.g., 1.2 to 2.0)" },
+          radiusTop: { type: Type.NUMBER, description: "Top radius in cm (e.g., 0.4 to 0.6)" },
+          radiusBottom: { type: Type.NUMBER, description: "Bottom radius in cm (e.g., 0.3 to 0.5)" },
+        },
+        required: ["thickness", "height", "radiusTop", "radiusBottom"],
+      },
+    },
+    required: ["cadCode", "materialRecommendation", "primaryMaterial", "geometryParameters"],
+  };
 
-    const text = response.text;
-    if (!text) throw new Error("No response from AI");
+  const modelsToTry = selectedModel
+    ? [selectedModel, ...GEMINI_MODELS.filter((model) => model !== selectedModel)]
+    : [...GEMINI_MODELS];
 
-    return normalizeRecommendation(JSON.parse(text) as Partial<AIRecommendation>, local);
-  } catch (error) {
-    console.error("Error generating design:", error);
-    const message = error instanceof Error ? error.message : "Unknown Gemini error";
-    return {
-      ...local,
-      warning: `Gemini request failed (${message}). Using the local CAD generator instead.`,
-    };
+  let lastError: unknown;
+
+  for (const model of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema,
+        },
+      });
+
+      const text = response.text;
+      if (!text) throw new Error("No response from AI");
+
+      selectedModel = model;
+      return normalizeRecommendation(JSON.parse(text) as Partial<AIRecommendation>, local);
+    } catch (error) {
+      lastError = error;
+      if (isModelUnavailableError(error)) {
+        console.warn(`Gemini model ${model} unavailable, trying next model.`);
+        continue;
+      }
+      console.error("Error generating design:", error);
+      const message = error instanceof Error ? error.message : "Unknown Gemini error";
+      return {
+        ...local,
+        warning: `Gemini request failed (${message}). Using the local CAD generator instead.`,
+      };
+    }
   }
+
+  console.error("Error generating design:", lastError);
+  const message = lastError instanceof Error ? lastError.message : "Unknown Gemini error";
+  return {
+    ...local,
+    warning: `Gemini request failed (${message}). Using the local CAD generator instead.`,
+  };
 }
