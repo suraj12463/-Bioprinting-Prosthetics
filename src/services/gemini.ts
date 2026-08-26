@@ -4,10 +4,6 @@ import { generateLocalProstheticDesign } from "./localDesign";
 const GEMINI_MODELS = [
   "gemini-3.6-flash",
   "gemini-flash-latest",
-  "gemini-3.5-flash",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
-  "gemini-3.1-pro-preview",
 ] as const;
 
 let aiClient: GoogleGenAI | null = null;
@@ -82,20 +78,45 @@ const responseSchema = {
   required: ["cadCode", "materialRecommendation", "primaryMaterial", "geometryParameters"],
 };
 
-function isRetryableModelError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  const lower = message.toLowerCase();
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isModelUnavailableError(error: unknown): boolean {
+  const lower = errorText(error).toLowerCase();
   return (
-    lower.includes("not found") ||
-    lower.includes("not supported") ||
-    lower.includes("unknown model") ||
-    lower.includes("invalid model") ||
-    lower.includes("404") ||
+    (lower.includes("not found") ||
+      lower.includes("not supported") ||
+      lower.includes("unknown model") ||
+      lower.includes("invalid model") ||
+      lower.includes("no longer available") ||
+      lower.includes('"code":404')) &&
+    !lower.includes("429") &&
+    !lower.includes("resource_exhausted")
+  );
+}
+
+function isTransientError(error: unknown): boolean {
+  const lower = errorText(error).toLowerCase();
+  return (
     lower.includes("503") ||
     lower.includes("unavailable") ||
     lower.includes("high demand") ||
-    lower.includes("429")
+    lower.includes("429") ||
+    lower.includes("resource_exhausted")
   );
+}
+
+function retryDelayMs(error: unknown): number {
+  const match = errorText(error).match(/retry in ([0-9.]+)s/i);
+  if (match) {
+    return Math.min(20_000, Math.max(1_000, Number(match[1]) * 1000));
+  }
+  return 2_000;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function normalizeRecommendation(parsed: AIRecommendation): AIRecommendation {
@@ -141,34 +162,45 @@ Return the response in JSON format with four keys: 'cadCode' (containing the Pyt
   let lastError: unknown;
 
   for (const model of modelsToTry) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema,
-        },
-      });
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema,
+          },
+        });
 
-      const text = response.text;
-      if (!text) throw new Error("No response from AI");
+        const text = response.text;
+        if (!text) throw new Error("No response from AI");
 
-      selectedModel = model;
-      return normalizeRecommendation(JSON.parse(text) as AIRecommendation);
-    } catch (error) {
-      lastError = error;
-      if (!isRetryableModelError(error)) {
+        selectedModel = model;
+        return normalizeRecommendation(JSON.parse(text) as AIRecommendation);
+      } catch (error) {
+        lastError = error;
+        if (isModelUnavailableError(error)) {
+          console.warn(`Gemini model ${model} unavailable, trying next model.`);
+          break;
+        }
+        if (isTransientError(error) && attempt < 2) {
+          const delay = retryDelayMs(error);
+          console.warn(`Gemini model ${model} busy, retrying in ${Math.round(delay / 1000)}s.`);
+          await sleep(delay);
+          continue;
+        }
         break;
       }
-      console.warn(`Gemini model ${model} unavailable, trying next model.`);
     }
   }
 
   const fallback = generateLocalProstheticDesign(data);
-  const detail = lastError instanceof Error ? lastError.message : "Gemini request failed.";
+  const detail = errorText(lastError || "Gemini request failed.");
+  const shortDetail = detail.length > 180 ? `${detail.slice(0, 180)}…` : detail;
   return {
     ...fallback,
-    warning: `Live Gemini generation failed (${detail}). Showing the onboard engineering fallback instead.`,
+    warning: `Live Gemini generation is temporarily unavailable. Showing the onboard engineering fallback. ${shortDetail}`,
   };
 }
+
